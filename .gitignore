@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.zip
+*.log
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.local
+frontend/.env.local
+frontend/frontend@*
+frontend/vite
