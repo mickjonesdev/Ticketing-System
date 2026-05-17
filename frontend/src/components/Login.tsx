@@ -2,25 +2,39 @@ import React, { useState } from 'react';
 import { useStore } from '../store';
 import { Lock, Mail } from 'lucide-react';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+
 export const Login: React.FC = () => {
-  const { users, setCurrentUser } = useStore();
+  const { setCurrentUser } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const user = users.find(u => u.email === email && u.password === password);
-    if (user) {
-      setCurrentUser(user);
-    } else {
-      setError('Invalid email or password');
-    }
-  };
+    setError('');
+    setIsLoading(true);
 
-  const handleQuickLogin = (user: any) => {
-    setEmail(user.email || '');
-    setPassword(user.password || '');
+    try {
+      const res = await fetch(`${API_URL}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+
+      if (!res.ok) {
+        setError('Invalid email or password');
+        return;
+      }
+
+      const { user, token } = await res.json();
+      setCurrentUser(user, token);
+    } catch (err) {
+      setError('Could not connect to the server. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -31,7 +45,7 @@ export const Login: React.FC = () => {
           <p className="text-sm text-slate-600 mt-2">Sign in to your account</p>
         </div>
 
-        <form onSubmit={handleLogin} className="space-y-5 mb-8">
+        <form onSubmit={handleLogin} className="space-y-5">
           {error && (
             <div className="bg-rose-50 text-rose-600 p-3 rounded-lg text-sm font-medium border border-rose-200">
               {error}
@@ -76,32 +90,12 @@ export const Login: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full bg-blue-700 text-white font-medium py-2.5 rounded-lg hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-700 focus:ring-offset-2 transition-colors shadow-sm"
+            disabled={isLoading}
+            className="w-full bg-blue-700 text-white font-medium py-2.5 rounded-lg hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-700 focus:ring-offset-2 transition-colors shadow-sm disabled:opacity-70"
           >
-            Sign In
+            {isLoading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
-
-        <div className="border-t border-slate-200 pt-6">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-4 text-center">Demo Accounts (Click to fill)</p>
-          <div className="space-y-2 max-h-48 overflow-y-auto pr-2" role="list" aria-label="Demo accounts">
-            {users.map(user => (
-              <button
-                key={user.id}
-                type="button"
-                onClick={() => handleQuickLogin(user)}
-                aria-label={`Fill credentials for ${user.name}, role: ${user.role}`}
-                className="w-full text-left px-3 py-2 border border-slate-200 rounded-lg hover:border-blue-600 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-600 transition-all flex justify-between items-center group bg-slate-50"
-              >
-                <div className="flex flex-col">
-                  <span className="font-medium text-sm text-slate-800 group-hover:text-blue-700">{user.name}</span>
-                  <span className="text-xs text-slate-500">{user.email}</span>
-                </div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 group-hover:text-blue-700 bg-white border border-slate-200 px-2 py-1 rounded-md">{user.role}</span>
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );

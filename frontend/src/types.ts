@@ -7,6 +7,15 @@ export interface Attachment {
   type: string;
 }
 
+
+export interface TicketLink {
+  id: string;
+  label: string;
+  url: string;
+  addedBy: string; 
+  createdAt: string;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -34,7 +43,7 @@ export interface Comment {
   createdAt: string;
 }
 
-export type ActivityType = 'status_change' | 'assignee_change' | 'comment' | 'creation';
+export type ActivityType = 'status_change' | 'assignee_change' | 'comment' | 'creation' | 'edit' | 'attachment_added' | 'link_added' | 'delete' | 'restore';
 
 export interface TicketActivity {
   id: string;
@@ -72,7 +81,10 @@ export interface Ticket {
   createdAt: string;
   updatedAt: string;
   attachments?: Attachment[];
+  links?: TicketLink[]; 
   isArchived?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
 }
 
 export interface Notification {

@@ -1,18 +1,22 @@
 import React, { useState, useMemo } from 'react';
-import { useStore } from '../store';
+import { apiFetch, useStore } from '../store';
 import { Ticket } from '../types';
-import { FileText, Download, Calendar, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
-import { GoogleGenAI } from '@google/genai';
+import { FileText, Download, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
+import { PeriodSelector } from './PeriodSelector';
+import { Period, filterTicketsByPeriod } from '../utils/dateUtils';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
 export const CustomReport: React.FC = () => {
   const { tickets, users, currentUser, comments, activities, projects } = useStore();
   const [reportType, setReportType] = useState<'client' | 'project' | 'developer'>('client');
   const [selectedId, setSelectedId] = useState<string>('');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const [period, setPeriod] = useState<Period>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [generatedReport, setGeneratedReport] = useState<Ticket[] | null>(null);
-  
+
   const [expandedTicketId, setExpandedTicketId] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<Record<string, string>>({});
   const [isGenerating, setIsGenerating] = useState<Record<string, boolean>>({});
@@ -29,8 +33,6 @@ export const CustomReport: React.FC = () => {
 
   const availableDevelopers = useMemo(() => {
     if (currentUser.role === 'admin') return users.filter(u => u.role === 'developer');
-    // For PM, get developers assigned to their clients
-    const clientIds = availableClients.map(c => c.id);
     const devs = new Set<string>();
     availableClients.forEach(c => {
       (c.assignedDeveloperIds || []).forEach(dId => devs.add(dId));
@@ -40,16 +42,29 @@ export const CustomReport: React.FC = () => {
 
   const availableProjects = useMemo(() => {
     if (currentUser.role === 'admin') return projects;
-    // For PM, get projects for their clients
     const clientIds = availableClients.map(c => c.id);
     return projects.filter(p => clientIds.includes(p.clientId));
   }, [currentUser, projects, availableClients]);
+
+  const periodLabel = useMemo(() => {
+    switch (period) {
+      case 'today': return 'today';
+      case 'week': return 'this week';
+      case 'month': return 'this month';
+      case 'year': return 'this year';
+      case 'custom':
+        if (customStart || customEnd)
+          return `between ${customStart || 'beginning'} and ${customEnd || 'now'}`;
+        return 'all time';
+      default: return 'all time';
+    }
+  }, [period, customStart, customEnd]);
 
   const handleGenerate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedId) return;
 
-    let filtered = tickets;
+    let filtered = tickets.filter(t => !t.deletedAt);
 
     if (reportType === 'client') {
       filtered = filtered.filter(t => t.clientId === selectedId);
@@ -57,57 +72,46 @@ export const CustomReport: React.FC = () => {
       filtered = filtered.filter(t => t.projectId === selectedId);
     } else {
       filtered = filtered.filter(t => (t.assignedDeveloperIds || []).includes(selectedId));
-      // If PM, ensure they only see tickets for their clients
       if (currentUser.role === 'pm') {
         const clientIds = availableClients.map(c => c.id);
         filtered = filtered.filter(t => clientIds.includes(t.clientId));
       }
     }
 
-    if (startDate) {
-      const start = new Date(startDate).getTime();
-      filtered = filtered.filter(t => new Date(t.createdAt).getTime() >= start);
-    }
-
-    if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      filtered = filtered.filter(t => new Date(t.createdAt).getTime() <= end.getTime());
-    }
-
+    filtered = filterTicketsByPeriod(filtered, period, customStart, customEnd);
     setGeneratedReport(filtered);
     setExpandedTicketId(null);
   };
 
-  const generateSummaryForTicket = async (ticket: Ticket) => {
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    
-    const ticketComments = comments.filter(c => c.ticketId === ticket.id);
-    const ticketActivities = activities.filter(a => a.ticketId === ticket.id);
-    
-    const prompt = `
-      Please provide a concise summary of the following task/ticket.
-      
-      Title: ${ticket.title}
-      Description: ${ticket.description}
-      Status: ${ticket.status}
-      Priority: ${ticket.priority}
-      
-      Comments:
-      ${ticketComments.map(c => `- ${c.content}`).join('\n')}
-      
-      Activities:
-      ${ticketActivities.map(a => `- ${a.type}: ${a.content || a.newValue || ''}`).join('\n')}
-      
-      Provide a 2-3 sentence summary of the current state of this task, what has been done, and what needs to be done.
-    `;
-    
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
+  const generateSummaryForTicket = async (ticket: Ticket): Promise<string> => {
+    const ticketComments = comments
+      .filter(c => c.ticketId === ticket.id)
+      .map(c => c.content);
+
+    const ticketActivities = activities
+      .filter(a => a.ticketId === ticket.id)
+      .map(a => `${a.type}: ${a.content || a.newValue || ''}`);
+
+    const response = await apiFetch(`${API_URL}/api/ai/summarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: ticket.title,
+        description: ticket.description,
+        status: ticket.status,
+        priority: ticket.priority,
+        comments: ticketComments,
+        activities: ticketActivities,
+      }),
     });
-    
-    return response.text || 'No summary generated.';
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to generate summary.');
+    }
+
+    const data = await response.json();
+    return data.summary || 'No summary generated.';
   };
 
   const handleRowClick = async (ticket: Ticket) => {
@@ -115,21 +119,21 @@ export const CustomReport: React.FC = () => {
       setExpandedTicketId(null);
       return;
     }
-    
+
     setExpandedTicketId(ticket.id);
-    
-    if (summaries[ticket.id] || isGenerating[ticket.id]) {
-      return;
-    }
+    if (summaries[ticket.id] || isGenerating[ticket.id]) return;
 
     setIsGenerating(prev => ({ ...prev, [ticket.id]: true }));
-    
+
     try {
       const text = await generateSummaryForTicket(ticket);
       setSummaries(prev => ({ ...prev, [ticket.id]: text }));
     } catch (error) {
       console.error('Error generating summary:', error);
-      setSummaries(prev => ({ ...prev, [ticket.id]: 'Failed to generate summary. Please check your API key.' }));
+      setSummaries(prev => ({
+        ...prev,
+        [ticket.id]: 'Failed to generate summary. Check the server logs.',
+      }));
     } finally {
       setIsGenerating(prev => ({ ...prev, [ticket.id]: false }));
     }
@@ -138,44 +142,40 @@ export const CustomReport: React.FC = () => {
   const handleExportDoc = async () => {
     if (!generatedReport) return;
     setIsExporting(true);
-    
+
     const currentSummaries = { ...summaries };
-    
-    // Generate missing summaries
+
     for (const ticket of generatedReport) {
       if (!currentSummaries[ticket.id]) {
         try {
           const text = await generateSummaryForTicket(ticket);
           currentSummaries[ticket.id] = text;
-          // Update state progressively so UI reflects it if they expand
           setSummaries(prev => ({ ...prev, [ticket.id]: text }));
-        } catch (error) {
+        } catch {
           currentSummaries[ticket.id] = 'Failed to generate summary.';
         }
       }
     }
-    
-    // Build docx document
-    const reportName = reportType === 'project' 
-      ? projects.find(p => p.id === selectedId)?.name || 'Unknown'
-      : users.find(u => u.id === selectedId)?.name || 'Unknown';
-    
+
+    const reportName =
+      reportType === 'project'
+        ? projects.find(p => p.id === selectedId)?.name || 'Unknown'
+        : users.find(u => u.id === selectedId)?.name || 'Unknown';
+
     const children: any[] = [
+      new Paragraph({ text: `Report Results: ${reportName}`, heading: HeadingLevel.HEADING_1 }),
       new Paragraph({
-        text: `Report Results: ${reportName}`,
-        heading: HeadingLevel.HEADING_1,
-      }),
-      new Paragraph({
-        text: `Found ${generatedReport.length} tickets ${startDate || endDate ? `between ${startDate || 'beginning'} and ${endDate || 'now'}` : 'total'}`,
+        text: `Found ${generatedReport.length} tickets — ${periodLabel}`,
         spacing: { after: 400 },
       }),
     ];
 
     generatedReport.forEach(ticket => {
       const assignees = users.filter(u => (ticket.assignedDeveloperIds || []).includes(u.id));
-      const assigneeNames = assignees.length > 0 ? assignees.map(a => a.name).join(', ') : 'Unassigned';
+      const assigneeNames =
+        assignees.length > 0 ? assignees.map(a => a.name).join(', ') : 'Unassigned';
       const client = users.find(u => u.id === ticket.clientId)?.name;
-      
+
       children.push(
         new Paragraph({
           text: `#${ticket.id}: ${ticket.title}`,
@@ -184,49 +184,36 @@ export const CustomReport: React.FC = () => {
         }),
         new Paragraph({
           children: [
-            new TextRun({ text: "Status: ", bold: true }),
+            new TextRun({ text: 'Status: ', bold: true }),
             new TextRun(`${ticket.status.toUpperCase()} | `),
-            new TextRun({ text: "Priority: ", bold: true }),
+            new TextRun({ text: 'Priority: ', bold: true }),
             new TextRun(`${ticket.priority.toUpperCase()} | `),
-            new TextRun({ text: "Created: ", bold: true }),
+            new TextRun({ text: 'Created: ', bold: true }),
             new TextRun(`${new Date(ticket.createdAt).toLocaleDateString()}`),
           ],
         }),
         new Paragraph({
           children: [
-            new TextRun({ text: reportType === 'developer' ? "Client: " : "Assignees: ", bold: true }),
-            new TextRun(reportType === 'developer' ? (client || 'Unknown') : assigneeNames),
+            new TextRun({
+              text: reportType === 'developer' ? 'Client: ' : 'Assignees: ',
+              bold: true,
+            }),
+            new TextRun(reportType === 'developer' ? client || 'Unknown' : assigneeNames),
           ],
           spacing: { after: 200 },
         }),
-        new Paragraph({
-          children: [
-            new TextRun({ text: "AI Summary:", bold: true }),
-          ],
-        })
+        new Paragraph({ children: [new TextRun({ text: 'AI Summary:', bold: true })] })
       );
 
-      const summaryText = currentSummaries[ticket.id] || '';
-      const summaryLines = summaryText.split('\n');
+      const summaryLines = (currentSummaries[ticket.id] || '').split('\n');
       summaryLines.forEach(line => {
-        if (line.trim()) {
-          children.push(
-            new Paragraph({
-              text: line.trim(),
-            })
-          );
-        }
+        if (line.trim()) children.push(new Paragraph({ text: line.trim() }));
       });
-      
-      children.push(new Paragraph({ text: "", spacing: { after: 400 } }));
+
+      children.push(new Paragraph({ text: '', spacing: { after: 400 } }));
     });
 
-    const doc = new Document({
-      sections: [{
-        properties: {},
-        children: children,
-      }],
-    });
+    const doc = new Document({ sections: [{ properties: {}, children }] });
 
     Packer.toBlob(doc).then(blob => {
       const url = URL.createObjectURL(blob);
@@ -243,11 +230,16 @@ export const CustomReport: React.FC = () => {
 
   const getStatusBadge = (status: string) => {
     switch (status) {
-      case 'open': return <span className="bg-slate-100 text-slate-800 px-2 py-1 rounded text-xs font-bold uppercase">Open</span>;
-      case 'in-progress': return <span className="bg-blue-50 text-blue-800 px-2 py-1 rounded text-xs font-bold uppercase">In Progress</span>;
-      case 'resolved': return <span className="bg-emerald-50 text-emerald-800 px-2 py-1 rounded text-xs font-bold uppercase">Resolved</span>;
-      case 'closed': return <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded text-xs font-bold uppercase">Closed</span>;
-      default: return <span className="bg-slate-100 text-slate-800 px-2 py-1 rounded text-xs font-bold uppercase">{status}</span>;
+      case 'open':
+        return <span className="bg-slate-100 text-slate-800 px-2 py-1 rounded text-xs font-bold uppercase">Open</span>;
+      case 'in-progress':
+        return <span className="bg-blue-50 text-blue-800 px-2 py-1 rounded text-xs font-bold uppercase">In Progress</span>;
+      case 'resolved':
+        return <span className="bg-emerald-50 text-emerald-800 px-2 py-1 rounded text-xs font-bold uppercase">Resolved</span>;
+      case 'closed':
+        return <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded text-xs font-bold uppercase">Closed</span>;
+      default:
+        return <span className="bg-slate-100 text-slate-800 px-2 py-1 rounded text-xs font-bold uppercase">{status}</span>;
     }
   };
 
@@ -258,69 +250,77 @@ export const CustomReport: React.FC = () => {
           <FileText size={20} className="text-blue-600" />
           Generate Custom Report
         </h3>
-        <form onSubmit={handleGenerate} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">Report Type</label>
-             <select
-              value={reportType}
-              onChange={(e) => {
-                setReportType(e.target.value as 'client' | 'project' | 'developer');
-                setSelectedId('');
-                setGeneratedReport(null);
-              }}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="client">By Client</option>
-              <option value="project">By Project</option>
-              <option value="developer">By Developer</option>
-            </select>
+
+        <form onSubmit={handleGenerate} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                Report Type
+              </label>
+              <select
+                value={reportType}
+                onChange={e => {
+                  setReportType(e.target.value as 'client' | 'project' | 'developer');
+                  setSelectedId('');
+                  setGeneratedReport(null);
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="client">By Client</option>
+                <option value="project">By Project</option>
+                <option value="developer">By Developer</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                {reportType === 'client'
+                  ? 'Select Client'
+                  : reportType === 'project'
+                  ? 'Select Project'
+                  : 'Select Developer'}
+              </label>
+              <select
+                value={selectedId}
+                onChange={e => setSelectedId(e.target.value)}
+                required
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="">Select...</option>
+                {reportType === 'client'
+                  ? availableClients.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))
+                  : reportType === 'project'
+                  ? availableProjects.map(p => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))
+                  : availableDevelopers.map(d => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+              </select>
+            </div>
           </div>
-          
+
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
-              {reportType === 'client' ? 'Select Client' : reportType === 'project' ? 'Select Project' : 'Select Developer'}
+              Period
             </label>
-            <select
-              value={selectedId}
-              onChange={(e) => setSelectedId(e.target.value)}
-              required
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="">Select...</option>
-              {reportType === 'client' 
-                ? availableClients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)
-                : reportType === 'project'
-                ? availableProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)
-                : availableDevelopers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)
-              }
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">Start Date</label>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+            <PeriodSelector
+              value={period}
+              onChange={p => { setPeriod(p); setGeneratedReport(null); }}
+              customStart={customStart}
+              customEnd={customEnd}
+              onCustomStartChange={setCustomStart}
+              onCustomEndChange={setCustomEnd}
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">End Date</label>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
+          <div className="flex justify-end">
             <button
               type="submit"
               disabled={!selectedId}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50 text-sm"
+              className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-lg transition-colors disabled:opacity-50 text-sm"
             >
               Generate Report
             </button>
@@ -333,30 +333,32 @@ export const CustomReport: React.FC = () => {
           <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-white">
             <div>
               <h4 className="font-bold text-slate-900">
-                Report Results: {reportType === 'project' ? users.find(u => u.id === selectedId)?.name : users.find(u => u.id === selectedId)?.name}
+                Report Results:{' '}
+                {users.find(u => u.id === selectedId)?.name ||
+                  projects.find(p => p.id === selectedId)?.name}
               </h4>
               <p className="text-xs text-slate-500 mt-1">
-                Found {generatedReport.length} tickets {startDate || endDate ? `between ${startDate || 'beginning'} and ${endDate || 'now'}` : 'total'}
+                Found {generatedReport.length} tickets — {periodLabel}
               </p>
             </div>
-            <button 
+            <button
               onClick={handleExportDoc}
               disabled={isExporting}
               className="flex items-center gap-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-md transition-colors disabled:opacity-50"
             >
               {isExporting ? (
                 <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                   Generating Summaries...
                 </>
               ) : (
                 <>
-                  <Download size={16} /> Export to Google Doc
+                  <Download size={16} /> Export to Doc
                 </>
               )}
             </button>
           </div>
-          
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold border-b border-slate-200">
@@ -366,8 +368,12 @@ export const CustomReport: React.FC = () => {
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Priority</th>
                   {reportType === 'developer' && <th className="px-4 py-3">Client</th>}
-                  {(reportType === 'client' || reportType === 'developer') && <th className="px-4 py-3">Project</th>}
-                  {(reportType === 'client' || reportType === 'project') && <th className="px-4 py-3">Assignee</th>}
+                  {(reportType === 'client' || reportType === 'developer') && (
+                    <th className="px-4 py-3">Project</th>
+                  )}
+                  {(reportType === 'client' || reportType === 'project') && (
+                    <th className="px-4 py-3">Assignee</th>
+                  )}
                   <th className="px-4 py-3">Created</th>
                   <th className="px-4 py-3">Archived</th>
                 </tr>
@@ -382,32 +388,49 @@ export const CustomReport: React.FC = () => {
                 ) : (
                   generatedReport.map(ticket => (
                     <React.Fragment key={ticket.id}>
-                      <tr 
+                      <tr
                         onClick={() => handleRowClick(ticket)}
                         className="hover:bg-slate-50 cursor-pointer transition-colors"
                       >
                         <td className="px-4 py-3 font-medium text-slate-900 flex items-center gap-2">
-                          {expandedTicketId === ticket.id ? <ChevronUp size={16} className="text-slate-400" /> : <ChevronDown size={16} className="text-slate-400" />}
+                          {expandedTicketId === ticket.id ? (
+                            <ChevronUp size={16} className="text-slate-400" />
+                          ) : (
+                            <ChevronDown size={16} className="text-slate-400" />
+                          )}
                           #{ticket.id}
                         </td>
                         <td className="px-4 py-3 text-slate-800">{ticket.title}</td>
                         <td className="px-4 py-3">{getStatusBadge(ticket.status)}</td>
                         <td className="px-4 py-3 capitalize text-slate-600">{ticket.priority}</td>
                         {reportType === 'developer' && (
-                          <td className="px-4 py-3 text-slate-600">{users.find(u => u.id === ticket.clientId)?.name}</td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {users.find(u => u.id === ticket.clientId)?.name}
+                          </td>
                         )}
                         {(reportType === 'client' || reportType === 'developer') && (
-                          <td className="px-4 py-3 text-slate-600">{projects.find(p => p.id === ticket.projectId)?.name || '-'}</td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {projects.find(p => p.id === ticket.projectId)?.name || '-'}
+                          </td>
                         )}
                         {(reportType === 'client' || reportType === 'project') && (
                           <td className="px-4 py-3 text-slate-600">
-                            {(ticket.assignedDeveloperIds || []).length > 0 ? 
-                              users.filter(u => (ticket.assignedDeveloperIds || []).includes(u.id)).map(a => a.name).join(', ') 
-                              : <span className="italic text-slate-400">Unassigned</span>}
+                            {(ticket.assignedDeveloperIds || []).length > 0 ? (
+                              users
+                                .filter(u => (ticket.assignedDeveloperIds || []).includes(u.id))
+                                .map(a => a.name)
+                                .join(', ')
+                            ) : (
+                              <span className="italic text-slate-400">Unassigned</span>
+                            )}
                           </td>
                         )}
-                        <td className="px-4 py-3 text-slate-600">{new Date(ticket.createdAt).toLocaleDateString()}</td>
-                        <td className="px-4 py-3 text-slate-600">{ticket.isArchived ? 'Yes' : 'No'}</td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {new Date(ticket.createdAt).toLocaleDateString()}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {ticket.isArchived ? 'Yes' : 'No'}
+                        </td>
                       </tr>
                       {expandedTicketId === ticket.id && (
                         <tr className="bg-blue-50/50 border-b border-slate-200">
@@ -420,7 +443,7 @@ export const CustomReport: React.FC = () => {
                                 <h5 className="text-sm font-bold text-slate-900 mb-1">AI Task Summary</h5>
                                 {isGenerating[ticket.id] ? (
                                   <div className="flex items-center gap-2 text-sm text-slate-600 animate-pulse">
-                                    <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                                    <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
                                     Generating summary...
                                   </div>
                                 ) : (

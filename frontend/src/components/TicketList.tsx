@@ -1,14 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { useStore } from '../store';
 import { Ticket } from '../types';
-import { Clock, AlertCircle, Filter, LayoutList, LayoutGrid, Lock } from 'lucide-react';
+import { Clock, AlertCircle, Filter, LayoutList, LayoutGrid, Lock, RotateCcw, Trash2, XCircle } from 'lucide-react';
 
 interface TicketListProps {
   onSelectTicket: (id: string) => void;
 }
 
 export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
-  const { tickets, currentUser, users, assignTicket, updateTicketStatus, projects } = useStore();
+  const {
+    tickets,
+    currentUser,
+    users,
+    assignTicket,
+    updateTicketStatus,
+    deleteTicket,
+    restoreTicket,
+    permanentlyDeleteTicket,
+    projects
+  } = useStore();
 
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
@@ -32,9 +42,17 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
       result = result.filter(t => (t.assignedDeveloperIds || []).includes(currentUser.id));
     }
 
+    if (statusFilter === 'deleted') {
+      result = result.filter(t => t.deletedAt);
+    } else if (statusFilter === 'archived') {
+      result = result.filter(t => !t.deletedAt && t.isArchived);
+    } else {
+      result = result.filter(t => !t.deletedAt);
+    }
+
     if (statusFilter === 'archived') {
       result = result.filter(t => t.isArchived);
-    } else {
+    } else if (statusFilter !== 'deleted') {
       result = result.filter(t => !t.isArchived);
       if (statusFilter !== 'all') {
         result = result.filter(t => t.status === statusFilter);
@@ -45,7 +63,7 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
       result = result.filter(t => t.priority === priorityFilter);
     }
     
-    if (assigneeFilter !== 'all') {
+    if (statusFilter !== 'deleted' && assigneeFilter !== 'all') {
       if (assigneeFilter === 'unassigned') {
         result = result.filter(t => !t.assignedDeveloperIds || t.assignedDeveloperIds.length === 0);
       } else {
@@ -53,7 +71,7 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
       }
     }
 
-    if (assignerFilter !== 'all') {
+    if (statusFilter !== 'deleted' && assignerFilter !== 'all') {
       if (assignerFilter === 'unassigned') {
         result = result.filter(t => !t.assignerId);
       } else {
@@ -66,6 +84,7 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
 
   const developers = users.filter(u => u.role === 'developer');
   const assigners = users.filter(u => u.role === 'pm' || u.role === 'developer');
+  const canManageDeletedTickets = currentUser?.role === 'admin' || currentUser?.role === 'pm';
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -118,6 +137,7 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
           <option value="resolved">Resolved</option>
           <option value="closed">Closed</option>
           <option value="archived">Archived</option>
+          {canManageDeletedTickets && <option value="deleted">Deleted</option>}
         </select>
 
         <select 
@@ -263,13 +283,14 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
       ) : (
         <div className="overflow-x-auto">
           <div className="min-w-[900px]">
-          <div className="grid grid-cols-[1fr_120px_120px_150px_150px_150px] gap-4 p-4 border-b border-slate-300 bg-slate-100 text-xs font-bold uppercase tracking-wider text-slate-700" aria-hidden="true">
+          <div className="grid grid-cols-[1fr_120px_120px_150px_150px_150px_110px] gap-4 p-4 border-b border-slate-300 bg-slate-100 text-xs font-bold uppercase tracking-wider text-slate-700" aria-hidden="true">
             <div>Ticket</div>
             <div>Status</div>
             <div>Priority</div>
             <div>Assignee</div>
             <div>Assigner</div>
             <div>Updated</div>
+            <div>Actions</div>
           </div>
           
           {filteredTickets.length === 0 ? (
@@ -294,12 +315,17 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
                     }
                   }}
                   onClick={() => onSelectTicket(ticket.id)}
-                  className="grid grid-cols-[1fr_120px_120px_150px_150px_150px] gap-4 p-4 items-center hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 transition-colors cursor-pointer group"
+                  className="grid grid-cols-[1fr_120px_120px_150px_150px_150px_110px] gap-4 p-4 items-center hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 transition-colors cursor-pointer group"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <div className="font-medium text-slate-900 truncate group-hover:text-blue-700 transition-colors">{ticket.title}</div>
                       {ticket.isPrivate && <Lock size={14} className="text-slate-400 shrink-0" aria-label="Private ticket" />}
+                      {ticket.deletedAt && (
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                          Deleted
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-600 mt-1 flex items-center gap-2">
                       <span>#{ticket.id}</span>
@@ -384,6 +410,65 @@ export const TicketList: React.FC<TicketListProps> = ({ onSelectTicket }) => {
                   <div className="text-xs flex items-center gap-1.5 text-slate-600">
                     <Clock size={14} className="text-slate-500" aria-hidden="true" />
                     {new Date(ticket.updatedAt).toLocaleDateString()}
+                  </div>
+
+                  <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    {canManageDeletedTickets && !ticket.deletedAt && (
+                      <button
+                        type="button"
+                        title="Delete ticket"
+                        aria-label={`Delete ticket ${ticket.title}`}
+                        onClick={async () => {
+                          if (window.confirm('Delete this ticket? It can be restored for 48 hours.')) {
+                            const deleted = await deleteTicket(ticket.id);
+                            if (!deleted) {
+                              window.alert('Could not delete this ticket. Please check if the backend was restarted.');
+                            }
+                          }
+                        }}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                    {canManageDeletedTickets && ticket.deletedAt && (
+                      <>
+                        <button
+                          type="button"
+                          title="Restore ticket"
+                          aria-label={`Restore ticket ${ticket.title}`}
+                          onClick={async () => {
+                            if (window.confirm('Restore this deleted ticket?')) {
+                              const restored = await restoreTicket(ticket.id);
+                              if (!restored) {
+                                window.alert('Could not restore this ticket. Please check if the backend was restarted.');
+                              }
+                            }
+                          }}
+                          className="p-1.5 rounded-md text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition-colors"
+                        >
+                          <RotateCcw size={15} />
+                        </button>
+                        {currentUser?.role === 'admin' && (
+                          <button
+                            type="button"
+                            title="Delete permanently"
+                            aria-label={`Permanently delete ticket ${ticket.title}`}
+                            onClick={async () => {
+                              if (window.confirm('Permanently delete this ticket? This cannot be undone.')) {
+                                const deleted = await permanentlyDeleteTicket(ticket.id);
+                                if (!deleted) {
+                                  window.alert('Could not permanently delete this ticket. Please check if the backend was restarted.');
+                                }
+                              }
+                            }}
+                            className="p-1.5 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                          >
+                            <XCircle size={15} />
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               ))}

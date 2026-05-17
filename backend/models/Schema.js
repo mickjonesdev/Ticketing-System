@@ -47,7 +47,16 @@ const TicketSchema = new mongoose.Schema({
     data: String,
     type: String
   }],
+  links: [{
+    id: String,
+    label: String,
+    url: String,
+    addedBy: String,
+    createdAt: String
+  }],
   isArchived: Boolean,
+  deletedAt: String,
+  deletedBy: String,
   updatedAt: { type: String, required: true },
   createdAt: { type: String, required: true }
 });
@@ -82,9 +91,18 @@ const NotificationSchema = new mongoose.Schema({
   createdAt: { type: String, required: true }
 });
 
+
+const AppConfigSchema = new mongoose.Schema({
+  key: { type: String, required: true, unique: true }, 
+  geminiApiKey: { type: String, default: null },        
+  updatedAt: { type: String, required: true },
+  updatedBy: { type: String, required: true },          
+});
+
 export const User = mongoose.model('User', UserSchema);
 export const Project = mongoose.model('Project', ProjectSchema);
 export const Ticket = mongoose.model('Ticket', TicketSchema);
 export const Comment = mongoose.model('Comment', CommentSchema);
 export const Activity = mongoose.model('Activity', ActivitySchema);
 export const Notification = mongoose.model('Notification', NotificationSchema);
+export const AppConfig = mongoose.model('AppConfig', AppConfigSchema);

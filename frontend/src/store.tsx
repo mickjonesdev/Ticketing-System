@@ -1,10 +1,10 @@
 import React, { createContext, useContext, useState, ReactNode } from 'react';
-import { User, Ticket, Comment, TicketStatus, TicketPriority, Notification, Attachment, TicketActivity, Project } from './types';
+import { User, Ticket, Comment, TicketStatus, TicketPriority, Notification, Attachment, TicketActivity, Project, TicketLink } from './types';
 
 interface StoreContextType {
   users: User[];
   currentUser: User | null;
-  setCurrentUser: (user: User | null) => void;
+  setCurrentUser: (user: User | null, token?: string) => void;
   projects: Project[];
   tickets: Ticket[];
   comments: Comment[];
@@ -14,6 +14,12 @@ interface StoreContextType {
   refreshData: () => Promise<void>;
   addProject: (name: string, clientId: string, description?: string) => Promise<void>;
   addTicket: (title: string, description: string, priority: TicketPriority, attachments?: Attachment[], clientId?: string, projectId?: string, assignedDeveloperIds?: string[], isPrivate?: boolean, requesterName?: string) => Promise<void>;
+  updateTicket: (ticketId: string, title: string, description: string) => Promise<void>;
+  addTicketAttachment: (ticketId: string, attachment: Attachment) => Promise<void>;
+  addTicketLink: (ticketId: string, label: string, url: string) => Promise<void>;
+  deleteTicket: (ticketId: string) => Promise<boolean>;
+  restoreTicket: (ticketId: string) => Promise<boolean>;
+  permanentlyDeleteTicket: (ticketId: string) => Promise<boolean>;
   updateTicketStatus: (ticketId: string, status: TicketStatus) => Promise<void>;
   assignTicket: (ticketId: string, developerIds: string[]) => Promise<void>;
   addComment: (ticketId: string, content: string, isInternal?: boolean) => Promise<void>;
@@ -24,215 +30,22 @@ interface StoreContextType {
   addClientWithPOCs: (client: Omit<User, 'id'>, pocs: Omit<User, 'id' | 'parentClientId' | 'role'>[], assignedPmId?: string) => Promise<void>;
   assignPmToClient: (clientId: string, pmId: string) => Promise<void>;
   assignDeveloperToClient: (clientId: string, developerId: string, assign: boolean) => Promise<void>;
+  updateGeminiKey: (apiKey: string) => Promise<boolean>;
+  getGeminiKeyStatus: () => Promise<{ hasKey: boolean; source: string; updatedAt: string | null }>;
 }
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
-const MOCK_USERS: User[] = [
-  { id: 'u0', name: 'System Admin', email: 'admin@ticketing.com', password: 'password123', role: 'admin' },
-  { id: 'u1', name: 'Acme Corp (Client)', email: 'client1@acme.com', password: 'password123', role: 'client', assignedPmId: 'u3', assignedDeveloperIds: ['u4', 'u5'] },
-  { id: 'u2', name: 'Globex (Client)', email: 'client2@globex.com', password: 'password123', role: 'client', assignedPmId: 'u3', assignedDeveloperIds: ['u5', 'u6'] },
-  { id: 'u3', name: 'Alice (PM)', email: 'alice@ticketing.com', password: 'password123', role: 'pm' },
-  { id: 'u4', name: 'Bob (Developer)', email: 'bob@ticketing.com', password: 'password123', role: 'developer' },
-  { id: 'u5', name: 'Charlie (Developer)', email: 'charlie@ticketing.com', password: 'password123', role: 'developer' },
-  { id: 'u6', name: 'Dave (Developer)', email: 'dave@ticketing.com', password: 'password123', role: 'developer' },
-  { id: 'u7', name: 'Initech (Client)', email: 'client3@initech.com', password: 'password123', role: 'client', assignedPmId: 'u8', assignedDeveloperIds: ['u4', 'u6'] },
-  { id: 'u8', name: 'Eve (PM)', email: 'eve@ticketing.com', password: 'password123', role: 'pm' },
-];
+export const getAuthToken = () => sessionStorage.getItem('authToken');
 
-const MOCK_PROJECTS: Project[] = [
-  { id: 'p1', name: 'Website Redesign', clientId: 'u1', createdAt: new Date(Date.now() - 86400000 * 30).toISOString() },
-  { id: 'p2', name: 'Mobile App Development', clientId: 'u1', createdAt: new Date(Date.now() - 86400000 * 15).toISOString() },
-  { id: 'p3', name: 'Backend Migration', clientId: 'u2', createdAt: new Date(Date.now() - 86400000 * 45).toISOString() },
-  { id: 'p4', name: 'Data Analytics Dashboard', clientId: 'u7', createdAt: new Date(Date.now() - 86400000 * 10).toISOString() },
-];
-
-const MOCK_TICKETS: Ticket[] = [
-  {
-    id: 't1',
-    title: 'Cannot access dashboard',
-    description: 'When I log in, the dashboard is blank.',
-    status: 'open',
-    priority: 'high',
-    clientId: 'u1',
-    projectId: 'p1',
-    createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
-  },
-  {
-    id: 't2',
-    title: 'Update billing information',
-    description: 'Need to change the credit card on file.',
-    status: 'in-progress',
-    priority: 'medium',
-    clientId: 'u2',
-    projectId: 'p3',
-    assignedDeveloperIds: ['u4'],
-    assignerId: 'u3',
-    createdAt: new Date(Date.now() - 86400000).toISOString(),
-    updatedAt: new Date(Date.now() - 43200000).toISOString(),
-  },
-  {
-    id: 't3',
-    title: 'API Integration failing',
-    description: 'The new REST API endpoint is returning 500 errors when we try to sync our user data. I have attached the error logs.',
-    status: 'in-progress',
-    priority: 'high',
-    clientId: 'u1',
-    projectId: 'p2',
-    assignedDeveloperIds: ['u5'],
-    assignerId: 'u5',
-    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 1).toISOString(),
-    attachments: [
-      { id: 'a1', name: 'error_logs.txt', type: 'text/plain', data: 'data:text/plain;base64,VGhpcyBpcyBhIG1vY2sgYXR0YWNobWVudCBmaWxlLg==' }
-    ]
-  },
-  {
-    id: 't4',
-    title: 'Typo on landing page',
-    description: 'There is a spelling mistake in the main hero section.',
-    status: 'resolved',
-    priority: 'low',
-    clientId: 'u2',
-    projectId: 'p3',
-    assignedDeveloperIds: ['u6'],
-    createdAt: new Date(Date.now() - 86400000 * 5).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 4).toISOString(),
-  },
-  {
-    id: 't5',
-    title: 'Need new user roles',
-    description: 'Can we add a "Viewer" role that has read-only access to the reports?',
-    status: 'open',
-    priority: 'medium',
-    clientId: 'u7',
-    projectId: 'p4',
-    createdAt: new Date(Date.now() - 86400000 * 1).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 1).toISOString(),
-  },
-  {
-    id: 't6',
-    title: 'Database backup request',
-    description: 'Please provide a full database dump from yesterday. Attached is the approval form.',
-    status: 'closed',
-    priority: 'high',
-    clientId: 'u1',
-    projectId: 'p1',
-    assignedDeveloperIds: ['u4'],
-    createdAt: new Date(Date.now() - 86400000 * 10).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 9).toISOString(),
-    attachments: [
-      { id: 'a2', name: 'approval_form.pdf', type: 'application/pdf', data: 'data:text/plain;base64,VGhpcyBpcyBhIG1vY2sgYXR0YWNobWVudCBmaWxlLg==' }
-    ]
-  },
-  {
-    id: 't7',
-    title: 'SSO Login not working',
-    description: 'Users are unable to log in using Okta SSO. It redirects back to the login page.',
-    status: 'in-progress',
-    priority: 'high',
-    clientId: 'u7',
-    projectId: 'p4',
-    assignedDeveloperIds: ['u6'],
-    createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
-    updatedAt: new Date(Date.now() - 43200000).toISOString(),
-  },
-  {
-    id: 't8',
-    title: 'Monthly report generation',
-    description: 'The automated monthly reports did not generate for last month.',
-    status: 'open',
-    priority: 'low',
-    clientId: 'u2',
-    projectId: 'p3',
-    createdAt: new Date(Date.now() - 86400000 * 4).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 4).toISOString(),
-  },
-  {
-    id: 't9',
-    title: 'UI looks broken on mobile',
-    description: 'The navigation menu overlaps with the content on iPhone 12. See attached screenshot.',
-    status: 'resolved',
-    priority: 'medium',
-    clientId: 'u1',
-    projectId: 'p2',
-    assignedDeveloperIds: ['u5'],
-    createdAt: new Date(Date.now() - 86400000 * 7).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 6).toISOString(),
-    attachments: [
-      { id: 'a3', name: 'screenshot.png', type: 'image/png', data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }
-    ]
-  },
-  {
-    id: 't10',
-    title: 'Update SSL certificate',
-    description: 'The SSL certificate is expiring next week.',
-    status: 'closed',
-    priority: 'high',
-    clientId: 'u7',
-    projectId: 'p4',
-    assignedDeveloperIds: ['u4'],
-    createdAt: new Date(Date.now() - 86400000 * 15).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000 * 14).toISOString(),
-  },
-];
-
-const MOCK_COMMENTS: Comment[] = [
-  {
-    id: 'c1',
-    ticketId: 't2',
-    authorId: 'u4',
-    content: 'I am looking into this now.',
-    createdAt: new Date(Date.now() - 43200000).toISOString(),
-  },
-  {
-    id: 'c2',
-    ticketId: 't3',
-    authorId: 'u5',
-    content: 'I checked the logs. It seems to be an issue with the payload format. We are expecting JSON but receiving XML.',
-    createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
-  },
-  {
-    id: 'c3',
-    ticketId: 't3',
-    authorId: 'u1',
-    content: 'Ah, I see. We will update our client to send JSON. Thanks!',
-    createdAt: new Date(Date.now() - 86400000 * 1.5).toISOString(),
-  },
-  {
-    id: 'c4',
-    ticketId: 't7',
-    authorId: 'u6',
-    content: 'I have reproduced the issue. It looks like the SAML assertion is missing the email attribute.',
-    createdAt: new Date(Date.now() - 86400000 * 1).toISOString(),
-  },
-  {
-    id: 'c5',
-    ticketId: 't9',
-    authorId: 'u5',
-    content: 'Fixed the CSS media query. It should be working now.',
-    createdAt: new Date(Date.now() - 86400000 * 6).toISOString(),
+export const apiFetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
-];
-
-const MOCK_ACTIVITIES: TicketActivity[] = [
-  ...MOCK_TICKETS.map(t => ({
-    id: `a_create_${t.id}`,
-    ticketId: t.id,
-    actorId: t.creatorId || t.clientId,
-    type: 'creation' as const,
-    createdAt: t.createdAt
-  })),
-  ...MOCK_COMMENTS.map(c => ({
-    id: `a_comment_${c.id}`,
-    ticketId: c.ticketId,
-    actorId: c.authorId,
-    type: 'comment' as const,
-    content: c.content,
-    createdAt: c.createdAt
-  }))
-];
+  return fetch(input, { ...init, headers });
+};
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
 
@@ -240,7 +53,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [users, setUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     const savedUser = sessionStorage.getItem('currentUser');
-    return savedUser ? JSON.parse(savedUser) : null;
+    return savedUser && getAuthToken() ? JSON.parse(savedUser) : null;
   });
   const [projects, setProjects] = useState<Project[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -250,25 +63,28 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshData = async () => {
+    if (!getAuthToken()) {
+      setIsLoading(false);
+      return;
+    }
+
     try {
       const [uRes, pRes, tRes, cRes, aRes, nRes] = await Promise.all([
-        fetch(`${API_URL}/api/users`),
-        fetch(`${API_URL}/api/projects`),
-        fetch(`${API_URL}/api/tickets`),
-        fetch(`${API_URL}/api/comments`),
-        fetch(`${API_URL}/api/activities`),
-        fetch(`${API_URL}/api/notifications`)
+        apiFetch(`${API_URL}/api/users`),
+        apiFetch(`${API_URL}/api/projects`),
+        apiFetch(`${API_URL}/api/tickets`),
+        apiFetch(`${API_URL}/api/comments`),
+        apiFetch(`${API_URL}/api/activities`),
+        apiFetch(`${API_URL}/api/notifications`)
       ]);
+
+      if (![uRes, pRes, tRes, cRes, aRes, nRes].every(res => res.ok)) {
+        throw new Error('Failed to fetch data.');
+      }
 
       const [u, p, t, c, a, n] = await Promise.all([
         uRes.json(), pRes.json(), tRes.json(), cRes.json(), aRes.json(), nRes.json()
       ]);
-
-      // If database is empty, seed it with mock data
-      if (u.length === 0 && t.length === 0) {
-        await seedDatabase();
-        return; // seedDatabase will trigger refreshData
-      }
 
       setUsers(u);
       setProjects(p);
@@ -283,44 +99,29 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
-  const seedDatabase = async () => {
-    try {
-      await fetch(`${API_URL}/api/seed`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          users: MOCK_USERS,
-          projects: MOCK_PROJECTS,
-          tickets: MOCK_TICKETS,
-          comments: MOCK_COMMENTS,
-          activities: MOCK_ACTIVITIES
-        })
-      });
-      await refreshData();
-    } catch (err) {
-      console.error('Error seeding database:', err);
-    }
-  };
-
   React.useEffect(() => {
     refreshData();
   }, []);
 
-  // Set current user from session storage if exists
   React.useEffect(() => {
     const savedUser = sessionStorage.getItem('currentUser');
-    if (savedUser && users.length > 0) {
+    if (savedUser && getAuthToken() && users.length > 0) {
       const user = users.find(u => u.id === JSON.parse(savedUser).id);
       if (user) setCurrentUser(user);
     }
   }, [users]);
 
-  const handleSetCurrentUser = (user: User | null) => {
+  const handleSetCurrentUser = (user: User | null, token?: string) => {
     setCurrentUser(user);
     if (user) {
       sessionStorage.setItem('currentUser', JSON.stringify(user));
+      if (token) {
+        sessionStorage.setItem('authToken', token);
+        void refreshData();
+      }
     } else {
       sessionStorage.removeItem('currentUser');
+      sessionStorage.removeItem('authToken');
     }
   };
 
@@ -333,7 +134,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString(),
     };
 
-    await fetch(`${API_URL}/api/projects`, {
+    await apiFetch(`${API_URL}/api/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newProject)
@@ -364,11 +165,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       assignerId: assignedDeveloperIds && assignedDeveloperIds.length > 0 ? currentUser.id : undefined,
       isPrivate: isPrivate || false,
       attachments,
+      links: [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    await fetch(`${API_URL}/api/tickets`, {
+    await apiFetch(`${API_URL}/api/tickets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTicket)
@@ -383,7 +185,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString()
     };
 
-    await fetch(`${API_URL}/api/activities`, {
+    await apiFetch(`${API_URL}/api/activities`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(activity)
@@ -404,13 +206,127 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       for (const notif of newNotifs) {
         // In a real app, you'd have a bulk insert or handle this server-side
-        // For simplicity, we'll just skip detailed notification persistence in the store call if needed, 
-        // but let's try to be consistent. 
-        // Actually, the server should probably handle notifications. 
+        // For simplicity, we'll just skip detailed notification persistence in the store call if needed,
+        // but let's try to be consistent.
+        // Actually, the server should probably handle notifications.
         // But let's stick to the store logic for now.
       }
       setNotifications(prev => [...newNotifs, ...prev]);
     }
+  };
+
+  const updateTicket = async (ticketId: string, title: string, description: string) => {
+    if (!currentUser) return;
+    const ticket = tickets.find(t => t.id === ticketId);
+    if (!ticket) return;
+
+    const update = {
+      title,
+      description,
+      updatedAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/tickets/${ticketId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update)
+    });
+    setTickets(prev => prev.map(t => t.id === ticketId ? { ...t, ...update } : t));
+
+    const activity = {
+      id: `a${Date.now()}`,
+      ticketId,
+      actorId: currentUser.id,
+      type: 'edit' as const,
+      oldValue: ticket.title,
+      newValue: title,
+      createdAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(activity)
+    });
+    setActivities(prev => [...prev, activity]);
+  };
+
+  const addTicketAttachment = async (ticketId: string, attachment: Attachment) => {
+    if (!currentUser) return;
+    const ticket = tickets.find(t => t.id === ticketId);
+    if (!ticket) return;
+
+    const updatedAttachments = [...(ticket.attachments || []), attachment];
+    const update = {
+      attachments: updatedAttachments,
+      updatedAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/tickets/${ticketId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update)
+    });
+    setTickets(prev => prev.map(t => t.id === ticketId ? { ...t, ...update } : t));
+
+    const activity = {
+      id: `a${Date.now()}`,
+      ticketId,
+      actorId: currentUser.id,
+      type: 'attachment_added' as const,
+      content: attachment.name,
+      createdAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(activity)
+    });
+    setActivities(prev => [...prev, activity]);
+  };
+
+  const addTicketLink = async (ticketId: string, label: string, url: string) => {
+    if (!currentUser) return;
+    const ticket = tickets.find(t => t.id === ticketId);
+    if (!ticket) return;
+
+    const newLink: TicketLink = {
+      id: `l${Date.now()}`,
+      label,
+      url,
+      addedBy: currentUser.id,
+      createdAt: new Date().toISOString()
+    };
+
+    const updatedLinks = [...(ticket.links || []), newLink];
+    const update = {
+      links: updatedLinks,
+      updatedAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/tickets/${ticketId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update)
+    });
+    setTickets(prev => prev.map(t => t.id === ticketId ? { ...t, ...update } : t));
+
+    const activity = {
+      id: `a${Date.now()}`,
+      ticketId,
+      actorId: currentUser.id,
+      type: 'link_added' as const,
+      content: `${label} — ${url}`,
+      createdAt: new Date().toISOString()
+    };
+
+    await apiFetch(`${API_URL}/api/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(activity)
+    });
+    setActivities(prev => [...prev, activity]);
   };
 
   const updateTicketStatus = async (ticketId: string, status: TicketStatus) => {
@@ -429,7 +345,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         createdAt: new Date().toISOString()
       };
 
-      await fetch(`${API_URL}/api/activities`, {
+      await apiFetch(`${API_URL}/api/activities`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(activity)
@@ -443,13 +359,82 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       isArchived: (status === 'resolved' || status === 'closed') ? ticket.isArchived : false
     };
 
-    await fetch(`${API_URL}/api/tickets/${ticketId}`, {
+    await apiFetch(`${API_URL}/api/tickets/${ticketId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedTicket)
     });
 
     setTickets(prev => prev.map(t => t.id === ticketId ? { ...t, ...updatedTicket } : t));
+  };
+
+  const deleteTicket = async (ticketId: string) => {
+    if (!currentUser) return false;
+    const res = await apiFetch(`${API_URL}/api/tickets/${ticketId}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      console.error('Failed to delete ticket:', err.message || res.statusText);
+      return false;
+    }
+    const deletedTicket = await res.json();
+    setTickets(prev => prev.map(t => t.id === ticketId ? deletedTicket : t));
+    const activity = {
+      id: `a${Date.now()}`,
+      ticketId,
+      actorId: currentUser.id,
+      type: 'delete' as const,
+      createdAt: new Date().toISOString()
+    };
+    await apiFetch(`${API_URL}/api/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(activity)
+    });
+    setActivities(prev => [...prev, activity]);
+    await refreshData();
+    return true;
+  };
+
+  const restoreTicket = async (ticketId: string) => {
+    if (!currentUser) return false;
+    const res = await apiFetch(`${API_URL}/api/tickets/${ticketId}/restore`, { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      console.error('Failed to restore ticket:', err.message || res.statusText);
+      return false;
+    }
+    const restoredTicket = await res.json();
+    setTickets(prev => prev.map(t => t.id === ticketId ? restoredTicket : t));
+    const activity = {
+      id: `a${Date.now()}`,
+      ticketId,
+      actorId: currentUser.id,
+      type: 'restore' as const,
+      createdAt: new Date().toISOString()
+    };
+    await apiFetch(`${API_URL}/api/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(activity)
+    });
+    setActivities(prev => [...prev, activity]);
+    await refreshData();
+    return true;
+  };
+
+  const permanentlyDeleteTicket = async (ticketId: string) => {
+    const res = await apiFetch(`${API_URL}/api/tickets/${ticketId}/permanent`, { method: 'DELETE' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      console.error('Failed to permanently delete ticket:', err.message || res.statusText);
+      return false;
+    }
+    setTickets(prev => prev.filter(t => t.id !== ticketId));
+    setComments(prev => prev.filter(c => c.ticketId !== ticketId));
+    setActivities(prev => prev.filter(a => a.ticketId !== ticketId));
+    setNotifications(prev => prev.filter(n => n.ticketId !== ticketId));
+    await refreshData();
+    return true;
   };
 
   const assignTicket = async (ticketId: string, developerIds: string[]) => {
@@ -472,7 +457,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         createdAt: new Date().toISOString()
       };
 
-      await fetch(`${API_URL}/api/activities`, {
+      await apiFetch(`${API_URL}/api/activities`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(activity)
@@ -481,7 +466,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
 
     const update = { assignedDeveloperIds: developerIds, assignerId: currentUser.id, updatedAt: new Date().toISOString() };
-    await fetch(`${API_URL}/api/tickets/${ticketId}`, {
+    await apiFetch(`${API_URL}/api/tickets/${ticketId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(update)
@@ -502,7 +487,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString(),
     };
 
-    await fetch(`${API_URL}/api/comments`, {
+    await apiFetch(`${API_URL}/api/comments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newComment)
@@ -519,7 +504,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString()
     };
 
-    await fetch(`${API_URL}/api/activities`, {
+    await apiFetch(`${API_URL}/api/activities`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(activity)
@@ -528,13 +513,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const markNotificationAsRead = async (id: string) => {
-    await fetch(`${API_URL}/api/notifications/${id}/read`, { method: 'PATCH' });
+    await apiFetch(`${API_URL}/api/notifications/${id}/read`, { method: 'PATCH' });
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
   };
 
   const markAllNotificationsAsRead = async () => {
     if (!currentUser) return;
-    await fetch(`${API_URL}/api/notifications/read-all`, {
+    await apiFetch(`${API_URL}/api/notifications/read-all`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId: currentUser.id })
@@ -545,7 +530,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const addUser = async (userData: Omit<User, 'id'>) => {
     if (currentUser?.role !== 'admin') return;
     const newUser: User = { ...userData, id: `u${Date.now()}` };
-    await fetch(`${API_URL}/api/users`, {
+    await apiFetch(`${API_URL}/api/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newUser)
@@ -555,7 +540,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const updateUser = async (userId: string, data: Partial<User>) => {
     if (currentUser?.role !== 'admin') return;
-    await fetch(`${API_URL}/api/users/${userId}`, {
+    await apiFetch(`${API_URL}/api/users/${userId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
@@ -575,13 +560,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       role: 'client_poc'
     }));
 
-    await fetch(`${API_URL}/api/users`, {
+    await apiFetch(`${API_URL}/api/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newClient)
     });
     for (const poc of newPocs) {
-      await fetch(`${API_URL}/api/users`, {
+      await apiFetch(`${API_URL}/api/users`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(poc)
@@ -593,7 +578,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const assignPmToClient = async (clientId: string, pmId: string) => {
     if (currentUser?.role !== 'admin') return;
-    await fetch(`${API_URL}/api/users/${clientId}`, {
+    await apiFetch(`${API_URL}/api/users/${clientId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assignedPmId: pmId })
@@ -611,13 +596,37 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ? [...new Set([...currentDevs, developerId])]
       : currentDevs.filter(id => id !== developerId);
 
-    await fetch(`${API_URL}/api/users/${clientId}`, {
+    await apiFetch(`${API_URL}/api/users/${clientId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assignedDeveloperIds: newDevs })
     });
 
     setUsers(prev => prev.map(u => u.id === clientId ? { ...u, assignedDeveloperIds: newDevs } : u));
+  };
+
+  const updateGeminiKey = async (apiKey: string): Promise<boolean> => {
+    if (currentUser?.role !== 'admin') return false;
+    try {
+      const res = await apiFetch(`${API_URL}/api/config/gemini-key`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey })
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const getGeminiKeyStatus = async () => {
+    try {
+      const res = await apiFetch(`${API_URL}/api/config/gemini-key`);
+      if (!res.ok) return { hasKey: false, source: 'none', updatedAt: null };
+      return await res.json();
+    } catch {
+      return { hasKey: false, source: 'none', updatedAt: null };
+    }
   };
 
   return (
@@ -634,6 +643,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       refreshData,
       addProject,
       addTicket,
+      updateTicket,
+      addTicketAttachment,
+      addTicketLink,
+      deleteTicket,
+      restoreTicket,
+      permanentlyDeleteTicket,
       updateTicketStatus,
       assignTicket,
       addComment,
@@ -643,7 +658,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       updateUser,
       addClientWithPOCs,
       assignPmToClient,
-      assignDeveloperToClient
+      assignDeveloperToClient,
+      updateGeminiKey,
+      getGeminiKeyStatus
     }}>
       {children}
     </StoreContext.Provider>
