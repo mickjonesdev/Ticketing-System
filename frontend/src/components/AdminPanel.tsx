@@ -3,7 +3,7 @@ import { useStore } from '../store';
 import { Role, Attachment, User } from '../types';
 import { UserPlus, Shield, Mail, Lock, User as UserIcon, Phone, Globe, Plus, X, FileText, Upload, Paperclip, Edit2, Key, CheckCircle, AlertCircle } from 'lucide-react';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_URL = import.meta.env.VITE_API_URL || 'https://ticketing.marbu.in';
 
 export const AdminPanel: React.FC = () => {
   const { users, addUser, updateUser, addClientWithPOCs, assignPmToClient, projects, addProject, updateGeminiKey, getGeminiKeyStatus } = useStore();

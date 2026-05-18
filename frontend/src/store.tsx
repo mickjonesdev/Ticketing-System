@@ -34,7 +34,7 @@ interface StoreContextType {
   getGeminiKeyStatus: () => Promise<{ hasKey: boolean; source: string; updatedAt: string | null }>;
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_URL = import.meta.env.VITE_API_URL || 'https://ticketing.marbu.in';
 
 export const getAuthToken = () => sessionStorage.getItem('authToken');
 

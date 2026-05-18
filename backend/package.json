@@ -13,6 +13,7 @@
   "scripts": {
     "start": "node -e \"var m=parseInt(process.version.slice(1).split('.')[0],10);if(m<20){console.error('\\n[!] Node 20+ required (you have '+process.version+'). With nvm:  nvm install 20 && nvm use\\n');process.exit(1)}\" && node server.js",
     "dev": "node -e \"var m=parseInt(process.version.slice(1).split('.')[0],10);if(m<20){console.error('\\n[!] Node 20+ required (you have '+process.version+'). With nvm:  nvm install 20 && nvm use\\n');process.exit(1)}\" && nodemon server.js",
+    "seed": "node seed.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

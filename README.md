@@ -87,11 +87,11 @@ CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 Create `frontend/.env.local`:
 
 ```env
-VITE_API_URL=http://localhost:3001
+VITE_API_URL=https://ticketing.marbu.in
 GEMINI_API_KEY=your_google_gemini_api_key
 ```
 
-`VITE_API_URL` is optional for local development because the frontend defaults to `http://localhost:3001`.
+`VITE_API_URL` is optional for local development because the frontend defaults to `https://ticketing.marbu.in`.
 
 ## Installation
 
@@ -118,7 +118,7 @@ cd backend
 npm run dev
 ```
 
-The backend runs on `http://localhost:3001` by default.
+The backend runs on `https://ticketing.marbu.in` by default.
 
 In another terminal, start the frontend:
 

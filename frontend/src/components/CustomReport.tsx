@@ -6,7 +6,7 @@ import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
 import { PeriodSelector } from './PeriodSelector';
 import { Period, filterTicketsByPeriod } from '../utils/dateUtils';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_URL = import.meta.env.VITE_API_URL || 'https://ticketing.marbu.in';
 
 export const CustomReport: React.FC = () => {
   const { tickets, users, currentUser, comments, activities, projects } = useStore();
